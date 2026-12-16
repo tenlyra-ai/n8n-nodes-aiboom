@@ -1,3 +1,5 @@
+import { sleepWithAbort } from 'n8n-workflow';
+
 export const DEFAULT_MCP_URL = 'https://aiboom.ai/mcp';
 export const AIBOOM_SITE_URL = 'https://aiboom.ai';
 export const TRUSTED_MCP_HOSTS = new Set(['aiboom.ai', 'getaireels.com']);
@@ -197,17 +199,9 @@ function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
   if (signal?.aborted) {
     return Promise.reject(new AiboomApiError('Execution cancelled.', { code: 'cancelled' }));
   }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new AiboomApiError('Execution cancelled.', { code: 'cancelled' }));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, Math.max(0, ms));
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+  return sleepWithAbort(Math.max(0, ms), signal).then(undefined, () =>
+    Promise.reject(new AiboomApiError('Execution cancelled.', { code: 'cancelled' })),
+  );
 }
 
 function isNonPublicIpv4(host: string): boolean {
@@ -283,6 +277,14 @@ function isNonPublicIpv6(rawHost: string): boolean {
   return false;
 }
 
+function tryParseUrl(raw: string): URL | null {
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function validateHttpsUrl(rawUrl: string, opts?: { allowedHosts?: Set<string> }): string {
   if (typeof rawUrl !== 'string') {
     throw new AiboomApiError('URL must be a string.', { code: 'invalid_url' });
@@ -293,10 +295,8 @@ export function validateHttpsUrl(rawUrl: string, opts?: { allowedHosts?: Set<str
       code: 'invalid_url',
     });
   }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  const parsed = tryParseUrl(trimmed);
+  if (!parsed) {
     throw new AiboomApiError('Invalid URL format (expected a valid public https:// URL).', {
       code: 'invalid_url',
     });
@@ -352,23 +352,30 @@ export function parseHttpsUrlList(raw?: string, maxUrls = 10): string[] {
   return items.map((u) => validateHttpsUrl(u));
 }
 
+function tryDecodeBase64JsonObject(b64: string): Record<string, unknown> | null {
+  try {
+    const json = Buffer.from(b64, 'base64url').toString('utf8');
+    const parsed = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export function inspectQuoteToken(quoteToken: string): Record<string, unknown> {
   const raw = String(quoteToken || '').trim();
   const dot = raw.indexOf('.');
   if (dot <= 0 || dot === raw.length - 1) {
     throw new AiboomApiError('Invalid quoteToken format.', { code: 'bad_quote_token' });
   }
-  try {
-    const b64 = raw.slice(0, dot);
-    const json = Buffer.from(b64, 'base64url').toString('utf8');
-    const parsed = JSON.parse(json);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not an object');
-    }
-    return parsed as Record<string, unknown>;
-  } catch {
+  const parsed = tryDecodeBase64JsonObject(raw.slice(0, dot));
+  if (!parsed) {
     throw new AiboomApiError('Malformed quoteToken payload.', { code: 'bad_quote_token' });
   }
+  return parsed;
 }
 
 export function validateModelParams(params: {
@@ -786,12 +793,7 @@ export class AiboomMcpClient {
         timeoutMs: this.timeoutMs,
       });
     } catch (err) {
-      if (err instanceof AiboomApiError) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new AiboomApiError(
-        `Network error calling aiboom MCP: ${sanitizeSecret(msg, this.token)}`,
-        { code: 'network_error' },
-      );
+      throw this.wrapNetworkError(err);
     }
 
     const parsedBody =
@@ -1018,6 +1020,22 @@ export class AiboomMcpClient {
     return res;
   }
 
+  private wrapNetworkError(err: unknown): AiboomApiError {
+    if (err instanceof AiboomApiError) return err;
+    const msg = err instanceof Error ? err.message : String(err);
+    return new AiboomApiError(
+      `Network error calling aiboom MCP: ${sanitizeSecret(msg, this.token)}`,
+      { code: 'network_error' },
+    );
+  }
+
+  private createRateLimitTimeoutError(jobId: string, retryAfterSec?: number): AiboomApiError {
+    return new AiboomApiError(
+      `Timed out while rate-limited waiting for job ${jobId}. Check status at ${AIBOOM_SITE_URL}.`,
+      { code: 'timeout', jobId, retryAfterSec },
+    );
+  }
+
   attachJobId(err: unknown, jobId: string): AiboomApiError {
     if (err instanceof AiboomApiError) {
       if (err.jobId) return err;
@@ -1060,10 +1078,7 @@ export class AiboomMcpClient {
         if (err instanceof AiboomApiError && err.statusCode === 429) {
           const remaining = deadline - this.nowFn();
           if (remaining <= 0) {
-            throw new AiboomApiError(
-              `Timed out while rate-limited waiting for job ${jobId}. Check status at ${AIBOOM_SITE_URL}.`,
-              { code: 'timeout', jobId, retryAfterSec: err.retryAfterSec },
-            );
+            throw this.createRateLimitTimeoutError(jobId, err.retryAfterSec);
           }
           try {
             await this.sleepFn(Math.min((err.retryAfterSec ?? 10) * 1000, remaining), signal);

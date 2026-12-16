@@ -1,4 +1,5 @@
 import type {
+  Icon,
   ICredentialTestRequest,
   ICredentialType,
   INodeProperties,
@@ -13,7 +14,12 @@ import type {
 export class AiboomApi implements ICredentialType {
   name = 'aiboomApi';
 
-  displayName = 'aiboom AI Studio API';
+  displayName = 'Aiboom AI Studio API';
+
+  icon: Icon = {
+    light: 'file:../nodes/Aiboom/aiboom.svg',
+    dark: 'file:../nodes/Aiboom/aiboom.svg',
+  };
 
   documentationUrl = 'https://aiboom.ai';
 
