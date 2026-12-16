@@ -12,9 +12,11 @@ const root = resolve(__dirname, '..');
 const { Aiboom } = require(resolve(root, 'dist/nodes/Aiboom/Aiboom.node.js'));
 const { AiboomApi } = require(resolve(root, 'dist/credentials/AiboomApi.credentials.js'));
 const {
+  AiboomApiClient,
   AiboomMcpClient,
   AiboomApiError,
   KNOWN_MODEL_CONSTRAINTS,
+  normalizeApiBaseUrl,
   validateHttpsUrl,
   extractMediaUrls,
   sanitizeStatusPayload,
@@ -38,7 +40,7 @@ function makeQuoteToken(modelId, credits, refCount = 0, extra = {}) {
 function makeExecuteContext({
   params,
   items = [{ json: {} }],
-  credentials = { apiToken: 'mcp_test1234567890abcdef', mcpUrl: 'https://aiboom.ai/mcp' },
+  credentials = { apiToken: 'mcp_test1234567890abcdef', mcpUrl: 'https://aiboom.ai' },
   httpRequest,
   continueOnFail = false,
   cancelSignal = undefined,
@@ -56,29 +58,46 @@ function makeExecuteContext({
   };
 }
 
-test('build artifacts, REC Lens SVG, and scoped credentials (no generic authenticate, locked test host)', () => {
+test('build artifacts, REC Lens SVG, themed icons, REST test host, and legacy baseUrl normalization', () => {
   assert.equal(existsSync(resolve(root, 'dist/nodes/Aiboom/aiboom.svg')), true);
   assert.equal(existsSync(resolve(root, 'dist/nodes/Aiboom/Aiboom.node.js')), true);
   assert.equal(existsSync(resolve(root, 'dist/credentials/AiboomApi.credentials.js')), true);
 
   const creds = new AiboomApi();
   assert.equal(creds.name, 'aiboomApi');
+  assert.equal(creds.displayName, 'Aiboom AI Studio API');
+  assert.deepEqual(creds.icon, {
+    light: 'file:../nodes/Aiboom/aiboom.svg',
+    dark: 'file:../nodes/Aiboom/aiboom.svg',
+  });
   assert.equal('authenticate' in creds, false);
   assert.equal(creds.test.request.baseURL, 'https://aiboom.ai');
-  assert.equal(creds.test.request.url, '/mcp');
+  assert.equal(creds.test.request.url, '/api/v1/ping');
+  assert.equal(creds.test.request.method, 'GET');
   assert.equal(creds.test.request.disableFollowRedirect, true);
-  assert.equal(creds.test.request.body.method, 'ping');
 
   const node = new Aiboom();
   assert.equal(node.description.name, 'aiboom');
   assert.equal(node.description.usableAsTool, true);
+  assert.deepEqual(node.description.inputs, ['main']);
+  assert.deepEqual(node.description.outputs, ['main']);
+
+  // Legacy /mcp and /api/v1 base URLs normalize cleanly to trusted origin; untrusted hosts/paths fail closed
+  assert.equal(AiboomApiClient, AiboomMcpClient);
+  assert.equal(normalizeApiBaseUrl('https://aiboom.ai'), 'https://aiboom.ai');
+  assert.equal(normalizeApiBaseUrl('https://aiboom.ai/mcp'), 'https://aiboom.ai');
+  assert.equal(normalizeApiBaseUrl('https://aiboom.ai/api/v1/'), 'https://aiboom.ai');
+  assert.equal(normalizeApiBaseUrl('https://getaireels.com/mcp'), 'https://getaireels.com');
+  assert.throws(() => normalizeApiBaseUrl('https://evil.example/api/v1'), AiboomApiError);
+  assert.throws(() => normalizeApiBaseUrl('https://aiboom.ai/other'), AiboomApiError);
+  assert.throws(() => normalizeApiBaseUrl('https://aiboom.ai?x=1'), AiboomApiError);
 });
 
-test('catalog and quote operations enforce all 58 model constraints, signed credits match, and aliases', async () => {
+test('catalog and quote operations use REST v1 endpoints, enforce 58 model constraints, signed credits match, and aliases', async () => {
   assert.equal(Object.keys(KNOWN_MODEL_CONSTRAINTS).length, 58);
   const node = new Aiboom();
 
-  // Quote rejects photo model nano_banana_3 with video seconds!
+  // Quote rejects photo model nano_banana_3 with video seconds before hitting network!
   await assert.rejects(
     () =>
       node.execute.call(
@@ -98,11 +117,15 @@ test('catalog and quote operations enforce all 58 model constraints, signed cred
       node.execute.call(
         makeExecuteContext({
           params: { operation: 'quote', modelId: 'kling-4.5', seconds: 5, aspect: '16:9', resolution: '480p', refCount: 0 },
-          httpRequest: async (opts) => ({
-            statusCode: 200,
-            headers: {},
-            body: { jsonrpc: '2.0', id: opts.body.id, result: { credits: 10, modelId: 'kling45', refCount: 0, quoteToken: makeQuoteToken('kling45', 800, 0) } },
-          }),
+          httpRequest: async (opts) => {
+            assert.equal(opts.method, 'POST');
+            assert.equal(opts.url, 'https://aiboom.ai/api/v1/quotes');
+            return {
+              statusCode: 200,
+              headers: {},
+              body: { credits: 10, modelId: 'kling45', refCount: 0, quoteToken: makeQuoteToken('kling45', 800, 0) },
+            };
+          },
         }),
       ),
     /did not match signed quoteToken credits/,
@@ -134,17 +157,19 @@ test('catalog and quote operations enforce all 58 model constraints, signed cred
     /whole non-negative integer/,
   );
 
-  // Uppercase canonical ID (KLING45 -> kling45) succeeds cleanly!
+  // Uppercase canonical ID (KLING45 -> kling45) succeeds cleanly even with legacy credential mcpUrl!
   const [upperQuote] = await node.execute.call(
     makeExecuteContext({
+      credentials: { apiToken: 'mcp_test1234567890abcdef', mcpUrl: 'https://aiboom.ai/mcp' },
       params: { operation: 'quote', modelId: 'KLING45', seconds: 5, aspect: '16:9', resolution: '480p', refCount: 0 },
-      httpRequest: async (opts) => ({
-        statusCode: 200,
-        headers: {},
-        body: {
-          jsonrpc: '2.0',
-          id: opts.body.id,
-          result: {
+      httpRequest: async (opts) => {
+        assert.equal(opts.method, 'POST');
+        assert.equal(opts.url, 'https://aiboom.ai/api/v1/quotes');
+        assert.equal(opts.body.modelId, 'kling45');
+        return {
+          statusCode: 200,
+          headers: {},
+          body: {
             credits: 80,
             modelId: 'kling45',
             refCount: 0,
@@ -153,8 +178,8 @@ test('catalog and quote operations enforce all 58 model constraints, signed cred
             resolution: '480p',
             quoteToken: makeQuoteToken('kling45', 80, 0, { seconds: 5, aspect: '16:9', resolution: '480p' }),
           },
-        },
-      }),
+        };
+      },
     }),
   );
   assert.equal(upperQuote[0].json.credits, 80);
@@ -165,18 +190,14 @@ test('catalog and quote operations enforce all 58 model constraints, signed cred
       node.execute.call(
         makeExecuteContext({
           params: { operation: 'quote', modelId: 'kling45', seconds: 5, aspect: '16:9', resolution: '480p', refCount: 0 },
-          httpRequest: async (opts) => ({
+          httpRequest: async () => ({
             statusCode: 200,
             headers: {},
             body: {
-              jsonrpc: '2.0',
-              id: opts.body.id,
-              result: {
-                credits: 80,
-                modelId: 'other_model',
-                refCount: 0,
-                quoteToken: makeQuoteToken('kling45', 80, 0, { seconds: 5, aspect: '16:9', resolution: '480p' }),
-              },
+              credits: 80,
+              modelId: 'other_model',
+              refCount: 0,
+              quoteToken: makeQuoteToken('kling45', 80, 0, { seconds: 5, aspect: '16:9', resolution: '480p' }),
             },
           }),
         }),
@@ -211,27 +232,27 @@ test('catalog and quote operations enforce all 58 model constraints, signed cred
       node.execute.call(
         makeExecuteContext({
           params: { operation: 'quote', modelId: 'kling45', seconds: 5, aspect: '16:9', resolution: '480p', refCount: 0 },
-          httpRequest: async (opts) => ({
+          httpRequest: async () => ({
             statusCode: 200,
             headers: {},
-            body: { jsonrpc: '2.0', id: opts.body.id, result: { quoteToken: makeQuoteToken('kling45', 80, 0) } },
+            body: { quoteToken: makeQuoteToken('kling45', 80, 0) },
           }),
         }),
       ),
     /valid integer credits/,
   );
 
-  // Catalog filters by video cleanly
+  // Catalog calls GET /api/v1/models?category=video and filters by video cleanly
   const [catOut] = await node.execute.call(
     makeExecuteContext({
       params: { operation: 'catalog', catalogCategory: 'video' },
-      httpRequest: async (opts) => ({
-        statusCode: 200,
-        headers: {},
-        body: {
-          jsonrpc: '2.0',
-          id: opts.body.id,
-          result: {
+      httpRequest: async (opts) => {
+        assert.equal(opts.method, 'GET');
+        assert.equal(opts.url, 'https://aiboom.ai/api/v1/models?category=video');
+        return {
+          statusCode: 200,
+          headers: {},
+          body: {
             models: {
               all: [
                 { id: 'kling45', name: 'Kling 4.5 Preview', kind: 'video', creditsPer5s: 80, available: true },
@@ -240,67 +261,57 @@ test('catalog and quote operations enforce all 58 model constraints, signed cred
               tools: [{ id: 'image_upscale', name: '4K Upscale', kind: 'image', credits: 5, available: true }],
             },
           },
-        },
-      }),
+        };
+      },
     }),
   );
   assert.equal(catOut[0].json.count, 1);
   assert.equal(catOut[0].json.models[0].id, 'kling45');
 });
 
-test('generate enforces spend guard, cancel-after-quote, refCount binding, and polls until done', async () => {
+test('generate enforces spend guard, cancel-after-quote, refCount binding, and polls REST v1 until done', async () => {
   let startCalls = 0;
   let pollCount = 0;
   const node = new Aiboom();
   const validTok = makeQuoteToken('kling45', 630, 1, { seconds: 10, aspect: '9:16', resolution: '1080p' });
 
   const mockHttp = async (opts) => {
-    const { name } = opts.body.params;
-    if (name === 'quote') {
+    if (opts.method === 'POST' && opts.url === 'https://aiboom.ai/api/v1/quotes') {
       return {
         statusCode: 200,
         headers: {},
-        body: {
-          jsonrpc: '2.0',
-          id: opts.body.id,
-          result: { credits: 630, modelId: 'kling45', seconds: 10, aspect: '9:16', resolution: '1080p', quoteToken: validTok, refCount: 1 },
-        },
+        body: { credits: 630, modelId: 'kling45', seconds: 10, aspect: '9:16', resolution: '1080p', quoteToken: validTok, refCount: 1 },
       };
     }
-    if (name === 'start') {
+    if (opts.method === 'POST' && opts.url === 'https://aiboom.ai/api/v1/generations') {
       startCalls += 1;
+      assert.equal(opts.body.maxCredits, 700);
       return {
         statusCode: 200,
         headers: {},
-        body: { jsonrpc: '2.0', id: opts.body.id, result: { jobId: 'job_v_99', status: 'running', creditsSpent: 630 } },
+        body: { jobId: 'job_v_99', status: 'running', creditsSpent: 630 },
       };
     }
-    if (name === 'status') {
+    if (opts.method === 'GET' && opts.url === 'https://aiboom.ai/api/v1/generations/job_v_99') {
       pollCount += 1;
       if (pollCount === 1) {
-        return { statusCode: 200, headers: {}, body: { jsonrpc: '2.0', id: opts.body.id, result: { jobId: 'job_v_99', status: 'running' } } };
+        return { statusCode: 200, headers: {}, body: { jobId: 'job_v_99', status: 'running' } };
       }
       return {
         statusCode: 200,
         headers: {},
         body: {
-          jsonrpc: '2.0',
-          id: opts.body.id,
-          result: {
-            structuredContent: {
-              jobId: 'job_v_99',
-              status: 'done',
-              kind: 'video',
-              modelId: 'kling45',
-              credits: 630,
-              refunded: false,
-              urls: ['https://media.getaireels.com/out/video99.mp4'],
-            },
-          },
+          jobId: 'job_v_99',
+          status: 'done',
+          kind: 'video',
+          modelId: 'kling45',
+          credits: 630,
+          refunded: false,
+          urls: ['https://media.getaireels.com/out/video99.mp4'],
         },
       };
     }
-    throw new Error(`Unexpected tool ${name}`);
+    throw new Error(`Unexpected REST request ${opts.method} ${opts.url}`);
   };
 
   // 1. Cancel triggered DURING quote MUST prevent paid start!
@@ -320,7 +331,7 @@ test('generate enforces spend guard, cancel-after-quote, refCount binding, and p
       },
       cancelSignal: acDuringQuote.signal,
       httpRequest: async (opts) => {
-        if (opts.body.params.name === 'quote') {
+        if (opts.url === 'https://aiboom.ai/api/v1/quotes') {
           acDuringQuote.abort();
           return mockHttp(opts);
         }
@@ -331,7 +342,7 @@ test('generate enforces spend guard, cancel-after-quote, refCount binding, and p
   assert.equal(cancelledRes.length, 0);
   assert.equal(startCalls, 0);
 
-  // 2. Approved quoteToken MUST enforce maxCredits > 0 (even when 0!), valid integer exp, AND match refCount, seconds, aspect, and resolution!
+  // 2. Approved quoteToken MUST enforce maxCredits > 0, valid integer exp, AND match refCount, seconds, aspect, and resolution!
   await assert.rejects(
     () =>
       node.execute.call(
@@ -395,8 +406,53 @@ test('generate enforces spend guard, cancel-after-quote, refCount binding, and p
       ),
     /exceeds maxCredits cap/,
   );
+
+  // NaN or non-integer maxCredits fails closed!
+  await assert.rejects(
+    () =>
+      node.execute.call(
+        makeExecuteContext({
+          params: {
+            operation: 'generate',
+            mediaType: 'video',
+            videoModelId: 'kling45',
+            prompt: 'Neon city',
+            videoSeconds: 10,
+            aspect: '9:16',
+            resolution: '1080p',
+            approvedQuoteToken: validTok,
+            maxCredits: Number.NaN,
+            imageUrls: 'https://media.getaireels.com/frame1.png',
+          },
+          httpRequest: mockHttp,
+        }),
+      ),
+    /whole non-negative integer/,
+  );
+
+  // continueOnFail preserves structured code even on NodeOperationError spend guard rejections!
+  const [guardFailOut] = await node.execute.call(
+    makeExecuteContext({
+      params: {
+        operation: 'generate',
+        mediaType: 'video',
+        videoModelId: 'kling45',
+        prompt: 'Neon city',
+        videoSeconds: 10,
+        aspect: '9:16',
+        resolution: '1080p',
+        approvedQuoteToken: validTok,
+        maxCredits: 200,
+        imageUrls: 'https://media.getaireels.com/frame1.png',
+      },
+      continueOnFail: true,
+      httpRequest: mockHttp,
+    }),
+  );
+  assert.equal(guardFailOut[0].json.code, 'exceeds_max_credits');
+
   // Direct SDK start() MUST enforce prompt length (UTF-16 for Suno/standard)!
-  const directClient = new AiboomMcpClient({ apiToken: 'mcp_test1234567890abcdef', httpExecutor: async () => { throw new Error('Must not call network'); } });
+  const directClient = new AiboomApiClient({ apiToken: 'mcp_test1234567890abcdef', httpExecutor: async () => { throw new Error('Must not call network'); } });
   await assert.rejects(
     () => directClient.start({ quoteToken: makeQuoteToken('suno-v6', 20, 0), prompt: '\u{1F3B5}'.repeat(251), expectedModelId: 'suno-v6' }),
     /UTF-16 chars/,
@@ -466,7 +522,7 @@ test('generate enforces spend guard, cancel-after-quote, refCount binding, and p
   assert.equal(out[0].json.creditsSpent, 630);
 });
 
-test('security: IANA IPv4/IPv6 blocking, unexpected status types rejected, poll error preserves jobId', async () => {
+test('security: IANA IPv4/IPv6 blocking, unexpected status types rejected, 409 price_changed & poll error preserve metadata', async () => {
   const badUrls = [
     'http://aiboom.ai/file.mp4',
     'file:///etc/passwd',
@@ -501,7 +557,7 @@ test('security: IANA IPv4/IPv6 blocking, unexpected status types rejected, poll 
   assert.equal('tracks' in stripped, false);
   assert.equal('signedUrl' in stripped, false);
 
-  // Poll 4xx error during waitForJob MUST preserve jobId in continueOnFail output!
+  // Poll 4xx error during waitForJob MUST preserve jobId & code in continueOnFail output!
   const node = new Aiboom();
   const sunoTok = makeQuoteToken('suno-v6', 20, 0);
   const [failOut] = await node.execute.call(
@@ -518,23 +574,75 @@ test('security: IANA IPv4/IPv6 blocking, unexpected status types rejected, poll 
       },
       continueOnFail: true,
       httpRequest: async (opts) => {
-        if (opts.body.params.name === 'start') {
-          return { statusCode: 200, headers: {}, body: { jsonrpc: '2.0', id: opts.body.id, result: { jobId: 'job_keep_id_77', status: 'running', creditsSpent: 20 } } };
+        if (opts.method === 'POST' && opts.url === 'https://aiboom.ai/api/v1/generations') {
+          return { statusCode: 200, headers: {}, body: { jobId: 'job_keep_id_77', status: 'running', creditsSpent: 20 } };
         }
-        return { statusCode: 404, headers: {}, body: { jsonrpc: '2.0', id: opts.body.id, error: { code: -32010, message: 'Not found', data: { code: 'not_found' } } } };
+        return { statusCode: 404, headers: {}, body: { error: { code: 'not_found', message: 'Not found' } } };
       },
     }),
   );
   assert.equal(failOut[0].json.jobId, 'job_keep_id_77');
   assert.equal(failOut[0].json.code, 'not_found');
+  assert.equal(failOut[0].json.statusCode, 404);
 
-  // Abortable sleep interrupts Retry-After immediately!
+  // 3xx redirect fails closed (never treated as 200 success), and non-continueOnFail preserves jobId in description!
+  await assert.rejects(
+    () =>
+      node.execute.call(
+        makeExecuteContext({
+          params: {
+            operation: 'generate',
+            mediaType: 'audio',
+            prompt: 'Synthwave battle theme',
+            maxCredits: 25,
+            approvedQuoteToken: sunoTok,
+            waitForCompletion: true,
+            pollIntervalSeconds: 1,
+            timeoutSeconds: 10,
+          },
+          continueOnFail: false,
+          httpRequest: async (opts) => {
+            if (opts.method === 'POST' && opts.url === 'https://aiboom.ai/api/v1/generations') {
+              return { statusCode: 200, headers: {}, body: { jobId: 'job_desc_88', status: 'running', creditsSpent: 20 } };
+            }
+            return { statusCode: 302, headers: { location: 'https://evil.example/' }, body: '' };
+          },
+        }),
+      ),
+    (err) => typeof err.description === 'string' && err.description.includes('jobId=job_desc_88'),
+  );
+
+  // 409 price_changed propagates cleanly with code & statusCode 409!
+  const [conflictOut] = await node.execute.call(
+    makeExecuteContext({
+      params: {
+        operation: 'generate',
+        mediaType: 'audio',
+        prompt: 'Synthwave battle theme',
+        maxCredits: 25,
+        approvedQuoteToken: sunoTok,
+        waitForCompletion: false,
+      },
+      continueOnFail: true,
+      httpRequest: async () => ({
+        statusCode: 409,
+        headers: {},
+        body: { error: { code: 'price_changed', message: 'Model price changed. Re-quote required.' } },
+      }),
+    }),
+  );
+  assert.equal(conflictOut[0].json.code, 'price_changed');
+  assert.equal(conflictOut[0].json.statusCode, 409);
+
+  // Abortable sleep interrupts Retry-After immediately via n8n-workflow sleepWithAbort!
   const ac = new AbortController();
-  const client = new AiboomMcpClient({
+  const client = new AiboomApiClient({
     apiToken: 'mcp_test1234567890abcdef',
-    httpExecutor: async () => {
+    httpExecutor: async (opts) => {
+      assert.equal(opts.method, 'GET');
+      assert.equal(opts.url, 'https://aiboom.ai/api/v1/generations/job_ra_1');
       setTimeout(() => ac.abort(), 30);
-      return { statusCode: 429, headers: { 'retry-after': '120' }, body: { jsonrpc: '2.0', id: 1, error: { code: -32029, message: 'Rate limited', data: { code: 'rate_limit' } } } };
+      return { statusCode: 429, headers: { 'retry-after': '120' }, body: { error: { code: 'rate_limit', message: 'Rate limited' } } };
     },
   });
   const t0 = Date.now();

@@ -7,9 +7,9 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import {
+  AiboomApiClient,
   AiboomApiError,
-  AiboomMcpClient,
-  DEFAULT_MCP_URL,
+  DEFAULT_API_BASE_URL,
   KNOWN_MODEL_CONSTRAINTS,
   canonicalizeModelId,
   inspectQuoteToken,
@@ -57,7 +57,7 @@ export class Aiboom implements INodeType {
     version: 1,
     subtitle: '={{$parameter["operation"]}}',
     description:
-      'Generate AI video, 2K/4K photos, 4K upscales, and Suno V6 music across 58 MCP models via aiboom.ai.',
+      'Generate AI video, 2K/4K photos, 4K upscales, and Suno V6 music across 58 models via the aiboom.ai REST API.',
     defaults: {
       name: 'aiboom AI Studio',
     },
@@ -80,7 +80,7 @@ export class Aiboom implements INodeType {
           {
             name: 'List Models (Catalog)',
             value: 'catalog',
-            description: 'Fetch all live MCP models, durations, formats, and credit prices',
+            description: 'Fetch all live models, durations, formats, and credit prices',
             action: 'List live aiboom models',
           },
           {
@@ -110,7 +110,7 @@ export class Aiboom implements INodeType {
         type: 'options',
         displayOptions: { show: { operation: ['catalog'] } },
         options: [
-          { name: 'All MCP Models (58)', value: 'all' },
+          { name: 'All Models (58)', value: 'all' },
           { name: 'Audio (Suno V6)', value: 'audio' },
           { name: 'Photo (27)', value: 'image' },
           { name: 'Tools (4K Upscale)', value: 'tools' },
@@ -176,7 +176,7 @@ export class Aiboom implements INodeType {
         required: true,
         displayOptions: { show: { operation: ['quote'] } },
         default: 'kling45',
-        description: 'Model ID from aiboom MCP catalog (e.g. kling45, vivix_w12, nano_banana_3, suno-v6, image_upscale)',
+        description: 'Model ID from aiboom catalog (e.g. kling45, vivix_w12, nano_banana_3, suno-v6, image_upscale)',
       },
       {
         displayName: 'Custom Model ID',
@@ -313,7 +313,7 @@ export class Aiboom implements INodeType {
         type: 'boolean',
         displayOptions: { show: { operation: ['generate', 'status'] } },
         default: true,
-        description: 'Whether to poll MCP status automatically until the asset is ready or fails',
+        description: 'Whether to poll job status automatically until the asset is ready or fails',
       },
       {
         displayName: 'Poll Interval (Seconds)',
@@ -339,13 +339,13 @@ export class Aiboom implements INodeType {
     const returnData: INodeExecutionData[] = [];
     const creds = await this.getCredentials('aiboomApi');
     const apiToken = String(creds.apiToken ?? '');
-    const mcpUrl = String(creds.mcpUrl ?? DEFAULT_MCP_URL).trim() || DEFAULT_MCP_URL;
+    const apiBaseUrl = String(creds.mcpUrl ?? DEFAULT_API_BASE_URL).trim() || DEFAULT_API_BASE_URL;
     const cancelSignal =
       typeof this.getExecutionCancelSignal === 'function' ? this.getExecutionCancelSignal() : undefined;
 
-    const client = new AiboomMcpClient({
+    const client = new AiboomApiClient({
       apiToken,
-      mcpUrl,
+      apiBaseUrl,
       httpExecutor: createN8nHttpExecutor(this),
     });
 
@@ -359,7 +359,7 @@ export class Aiboom implements INodeType {
 
         if (operation === 'catalog') {
           const category = this.getNodeParameter('catalogCategory', i, 'all') as string;
-          const res = await client.catalog();
+          const res = await client.catalog(category);
           const modelsObj = (res.models && typeof res.models === 'object'
             ? res.models
             : {}) as Record<string, unknown>;
@@ -421,7 +421,15 @@ export class Aiboom implements INodeType {
         if (operation === 'generate') {
           const mediaType = this.getNodeParameter('mediaType', i) as string;
           const prompt = this.getNodeParameter('prompt', i, '') as string;
-          const maxCredits = Number(this.getNodeParameter('maxCredits', i, 0) as number) || 0;
+          const maxCreditsRaw = this.getNodeParameter('maxCredits', i, 0);
+          const maxCredits = Number(maxCreditsRaw);
+          if (!Number.isFinite(maxCredits) || !Number.isInteger(maxCredits) || maxCredits < 0) {
+            throw new NodeOperationError(
+              this.getNode(),
+              'Max Credits Cap (maxCredits) must be a whole non-negative integer. No credits were spent.',
+              { itemIndex: i, type: 'bad_input' },
+            );
+          }
           const approvedQuoteToken = (
             this.getNodeParameter('approvedQuoteToken', i, '') as string
           ).trim();
@@ -631,6 +639,7 @@ export class Aiboom implements INodeType {
             imageUrls: imageUrls.length ? imageUrls : undefined,
             audioUrls: audioUrls.length ? audioUrls : undefined,
             expectedModelId: canonicalModelId,
+            maxCredits,
           });
           const jobId = String(startRes.jobId ?? '');
 
@@ -712,16 +721,30 @@ export class Aiboom implements INodeType {
           });
           continue;
         }
+        const detailParts: string[] = [];
+        if (error instanceof AiboomApiError) {
+          if (error.jobId) detailParts.push(`jobId=${error.jobId}`);
+          if (error.refunded !== undefined) detailParts.push(`refunded=${String(error.refunded)}`);
+          if (error.refundPending !== undefined) detailParts.push(`refundPending=${String(error.refundPending)}`);
+          if (error.retryAfterSec !== undefined) detailParts.push(`retryAfterSec=${error.retryAfterSec}`);
+        }
+        const description = detailParts.length ? detailParts.join(', ') : undefined;
+
         if (error instanceof AiboomApiError && error.statusCode !== undefined) {
           throw new NodeApiError(
             this.getNode(),
             {
               message: error.message,
               ...(error.code ? { code: error.code } : {}),
+              ...(error.jobId ? { jobId: error.jobId } : {}),
+              ...(error.refunded !== undefined ? { refunded: error.refunded } : {}),
+              ...(error.refundPending !== undefined ? { refundPending: error.refundPending } : {}),
+              ...(error.retryAfterSec !== undefined ? { retryAfterSec: error.retryAfterSec } : {}),
             },
             {
               itemIndex: i,
               message: error.message,
+              description,
               httpCode: String(error.statusCode),
             },
           );
@@ -731,7 +754,12 @@ export class Aiboom implements INodeType {
           error instanceof Error ? error.message : String(error),
           {
             itemIndex: i,
-            ...(error instanceof NodeOperationError && error.type ? { type: error.type } : {}),
+            description,
+            ...(error instanceof NodeOperationError && error.type
+              ? { type: error.type }
+              : error instanceof AiboomApiError && error.code
+                ? { type: error.code }
+                : {}),
           },
         );
       }

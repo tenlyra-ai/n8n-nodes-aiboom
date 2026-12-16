@@ -1,8 +1,10 @@
 import { sleepWithAbort } from 'n8n-workflow';
 
-export const DEFAULT_MCP_URL = 'https://aiboom.ai/mcp';
+export const DEFAULT_API_BASE_URL = 'https://aiboom.ai';
+export const DEFAULT_MCP_URL = DEFAULT_API_BASE_URL;
 export const AIBOOM_SITE_URL = 'https://aiboom.ai';
-export const TRUSTED_MCP_HOSTS = new Set(['aiboom.ai', 'getaireels.com']);
+export const TRUSTED_API_HOSTS = new Set(['aiboom.ai', 'getaireels.com']);
+export const TRUSTED_MCP_HOSTS = TRUSTED_API_HOSTS;
 export const AUDIO_REF_MODELS = new Set(['seedance25', 'seedance25_flash']);
 
 const BLOCKED_HOSTS = new Set(['localhost', 'localhost.localdomain', 'metadata.google.internal']);
@@ -142,6 +144,7 @@ export type AiboomHttpExecutor = (req: AiboomHttpRequest) => Promise<AiboomHttpR
 
 export interface AiboomClientOptions {
   apiToken: string;
+  apiBaseUrl?: string;
   mcpUrl?: string;
   requestTimeoutMs?: number;
   httpExecutor: AiboomHttpExecutor;
@@ -163,6 +166,7 @@ export interface StartInput {
   imageUrls?: string[];
   audioUrls?: string[];
   expectedModelId?: string;
+  maxCredits?: number;
 }
 
 export class AiboomApiError extends Error {
@@ -321,7 +325,7 @@ export function validateHttpsUrl(rawUrl: string, opts?: { allowedHosts?: Set<str
     throw new AiboomApiError('URL is missing a hostname.', { code: 'invalid_url' });
   }
   if (opts?.allowedHosts && !opts.allowedHosts.has(host)) {
-    throw new AiboomApiError(`Untrusted MCP host '${host}'. Use https://aiboom.ai/mcp.`, {
+    throw new AiboomApiError(`Untrusted aiboom API host '${host}'. Use https://aiboom.ai.`, {
       code: 'untrusted_host',
     });
   }
@@ -514,6 +518,24 @@ export function validateModelParams(params: {
   return { canonicalModelId: modelId, cleanPrompt };
 }
 
+export function normalizeApiBaseUrl(rawUrl: string): string {
+  const validated = validateHttpsUrl(rawUrl, { allowedHosts: TRUSTED_API_HOSTS });
+  const parsed = new URL(validated);
+  if (parsed.search || parsed.hash) {
+    throw new AiboomApiError('API Base URL must not include query parameters or hash fragments.', {
+      code: 'invalid_url',
+    });
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (cleanPath !== '' && cleanPath !== '/mcp' && cleanPath !== '/api/v1') {
+    throw new AiboomApiError(
+      `Unsupported aiboom API base path '${parsed.pathname}'. Use https://aiboom.ai.`,
+      { code: 'invalid_url' },
+    );
+  }
+  return parsed.origin;
+}
+
 export function sanitizeSecret(text: string, token?: string): string {
   let out = String(text || '').trim();
   if (token) {
@@ -522,30 +544,6 @@ export function sanitizeSecret(text: string, token?: string): string {
   out = out.replace(/mcp_[0-9a-fA-F]{16,}/g, '[REDACTED_TOKEN]');
   out = out.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]');
   return out;
-}
-
-export function unwrapMcpResult(result: unknown): Record<string, unknown> {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
-    throw new AiboomApiError('Unexpected MCP response shape.', { code: 'bad_response' });
-  }
-  const obj = result as Record<string, unknown>;
-  if (obj.structuredContent && typeof obj.structuredContent === 'object' && !Array.isArray(obj.structuredContent)) {
-    return obj.structuredContent as Record<string, unknown>;
-  }
-  if (Array.isArray(obj.content) && obj.content.length > 0) {
-    const first = obj.content[0] as Record<string, unknown> | undefined;
-    if (first && first.type === 'text' && typeof first.text === 'string') {
-      try {
-        const parsed = JSON.parse(first.text);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {
-        // Fall through to raw result object
-      }
-    }
-  }
-  return obj;
 }
 
 export function extractMediaUrls(statusPayload: Record<string, unknown>): string[] {
@@ -674,37 +672,40 @@ export function sanitizeStatusPayload(payload: Record<string, unknown>): Record<
   return out;
 }
 
-export class AiboomMcpClient {
+export class AiboomApiClient {
   private readonly token: string;
-  readonly mcpUrl: string;
+  readonly apiBaseUrl: string;
   private readonly timeoutMs: number;
   private readonly httpExecutor: AiboomHttpExecutor;
   private readonly sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly nowFn: () => number;
-  private rpcId = 0;
 
   constructor(options: AiboomClientOptions) {
     const cleanToken = String(options.apiToken ?? '').trim();
     if (!cleanToken) {
       throw new AiboomApiError(
-        `Missing aiboom MCP token. Create your free personal token at ${AIBOOM_SITE_URL} (MCP tab).`,
+        `Missing aiboom API token. Create your free personal token at ${AIBOOM_SITE_URL}.`,
         { code: 'missing_token', statusCode: 401 },
       );
     }
     if (/[\u0000-\u001f\u007f\s]/.test(cleanToken)) {
       throw new AiboomApiError(
-        `Invalid aiboom MCP token format. Copy a fresh token from ${AIBOOM_SITE_URL} (MCP tab).`,
+        `Invalid aiboom API token format. Copy a fresh token from ${AIBOOM_SITE_URL}.`,
         { code: 'invalid_token_format', statusCode: 401 },
       );
     }
     this.token = cleanToken;
-    this.mcpUrl = validateHttpsUrl(options.mcpUrl || DEFAULT_MCP_URL, {
-      allowedHosts: TRUSTED_MCP_HOSTS,
-    });
+    this.apiBaseUrl = normalizeApiBaseUrl(
+      options.apiBaseUrl || options.mcpUrl || DEFAULT_API_BASE_URL,
+    );
     this.timeoutMs = options.requestTimeoutMs ?? 30_000;
     this.httpExecutor = options.httpExecutor;
     this.sleepFn = options.sleep ?? defaultAbortableSleep;
     this.nowFn = options.now ?? (() => Date.now());
+  }
+
+  get mcpUrl(): string {
+    return this.apiBaseUrl;
   }
 
   private raiseApiError(
@@ -712,7 +713,7 @@ export class AiboomMcpClient {
     headers: Record<string, string | string[] | undefined>,
     body: unknown,
   ): never {
-    let rawMsg = `aiboom MCP error (HTTP ${statusCode})`;
+    let rawMsg = `aiboom API error (HTTP ${statusCode})`;
     let code: string | undefined;
 
     if (body && typeof body === 'object') {
@@ -738,7 +739,7 @@ export class AiboomMcpClient {
 
     if (statusCode === 401 || code === 'unauthorized') {
       throw new AiboomApiError(
-        `Authentication failed (${safeMsg}). Create a valid personal MCP token at ${AIBOOM_SITE_URL} (MCP tab).`,
+        `Authentication failed (${safeMsg}). Create a valid personal API token at ${AIBOOM_SITE_URL}.`,
         { code: code ?? 'unauthorized', statusCode: 401 },
       );
     }
@@ -748,11 +749,17 @@ export class AiboomMcpClient {
         { code: code ?? 'insufficient_credits', statusCode: 402 },
       );
     }
-    if (statusCode === 403 || code === '-32004') {
+    if (statusCode === 403 || code === 'forbidden') {
       throw new AiboomApiError(
-        `Permission denied (${safeMsg}). Use a token with Read + Generate scope from ${AIBOOM_SITE_URL} (MCP tab).`,
+        `Permission denied (${safeMsg}). Use a token with Read + Generate scope from ${AIBOOM_SITE_URL}.`,
         { code: code ?? 'forbidden', statusCode: 403 },
       );
+    }
+    if (statusCode === 409) {
+      throw new AiboomApiError(`${safeMsg} (${AIBOOM_SITE_URL})`, {
+        code: code ?? 'conflict',
+        statusCode: 409,
+      });
     }
     if (statusCode === 429 || code === 'rate_limit') {
       const raHeader = headers['retry-after'] ?? headers['Retry-After'];
@@ -768,28 +775,26 @@ export class AiboomMcpClient {
     throw new AiboomApiError(`${safeMsg} (${AIBOOM_SITE_URL})`, { code, statusCode });
   }
 
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    const reqId = ++this.rpcId;
+  async requestJson(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
     let resp: AiboomHttpResponse;
     try {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${this.token}`,
+        'User-Agent': 'n8n-nodes-aiboom/1.0.2',
+      };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
       resp = await this.httpExecutor({
-        method: 'POST',
-        url: this.mcpUrl,
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${this.token}`,
-          'User-Agent': 'n8n-nodes-aiboom/1.0.0',
-        },
-        body: {
-          jsonrpc: '2.0',
-          id: reqId,
-          method: 'tools/call',
-          params: {
-            name,
-            arguments: args,
-          },
-        },
+        method,
+        url: `${this.apiBaseUrl}${path}`,
+        headers,
+        ...(body !== undefined ? { body } : {}),
         timeoutMs: this.timeoutMs,
       });
     } catch (err) {
@@ -811,29 +816,20 @@ export class AiboomMcpClient {
       this.raiseApiError(resp.statusCode, resp.headers, parsedBody);
     }
 
-    if (!parsedBody || typeof parsedBody !== 'object') {
-      throw new AiboomApiError('Invalid JSON response from aiboom MCP.', { code: 'bad_response' });
+    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+      throw new AiboomApiError('Invalid JSON response from aiboom API.', { code: 'bad_response' });
     }
-    const rpc = parsedBody as Record<string, unknown>;
-    if (rpc.jsonrpc !== '2.0') {
-      throw new AiboomApiError('Invalid JSON-RPC response: missing jsonrpc="2.0".', {
-        code: 'bad_jsonrpc',
-      });
-    }
-    if (rpc.id !== reqId) {
-      throw new AiboomApiError('Invalid JSON-RPC response: mismatched response id.', {
-        code: 'bad_jsonrpc_id',
-      });
-    }
-    if (rpc.error !== undefined && rpc.error !== null) {
-      this.raiseApiError(resp.statusCode, resp.headers, rpc);
-    }
-
-    return unwrapMcpResult(rpc.result);
+    return parsedBody as Record<string, unknown>;
   }
 
-  async catalog(): Promise<Record<string, unknown>> {
-    return this.callTool('catalog', {});
+  async ping(): Promise<Record<string, unknown>> {
+    return this.requestJson('GET', '/api/v1/ping');
+  }
+
+  async catalog(category?: string): Promise<Record<string, unknown>> {
+    const cleanCat = String(category || '').trim().toLowerCase();
+    const query = cleanCat && cleanCat !== 'all' ? `?category=${encodeURIComponent(cleanCat)}` : '';
+    return this.requestJson('GET', `/api/v1/models${query}`);
   }
 
   async quote(input: QuoteInput): Promise<Record<string, unknown>> {
@@ -862,20 +858,20 @@ export class AiboomMcpClient {
       }
       args.refCount = input.refCount;
     }
-    const res = await this.callTool('quote', args);
+    const res = await this.requestJson('POST', '/api/v1/quotes', args);
     if (typeof res.quoteToken !== 'string' || !res.quoteToken.trim()) {
-      throw new AiboomApiError('MCP quote response did not include quoteToken.', { code: 'bad_response' });
+      throw new AiboomApiError('Quote response did not include quoteToken.', { code: 'bad_response' });
     }
     if (typeof res.credits !== 'number' || !Number.isInteger(res.credits) || res.credits < 0) {
-      throw new AiboomApiError('MCP quote response did not include a valid integer credits amount.', {
+      throw new AiboomApiError('Quote response did not include a valid integer credits amount.', {
         code: 'bad_response',
       });
     }
     if (typeof res.modelId !== 'string' || !res.modelId.trim()) {
-      throw new AiboomApiError('MCP quote response is missing modelId.', { code: 'bad_response' });
+      throw new AiboomApiError('Quote response is missing modelId.', { code: 'bad_response' });
     }
     if (typeof res.refCount !== 'number' || !Number.isInteger(res.refCount) || res.refCount < 0) {
-      throw new AiboomApiError('MCP quote response is missing a valid integer refCount.', { code: 'bad_response' });
+      throw new AiboomApiError('Quote response is missing a valid integer refCount.', { code: 'bad_response' });
     }
 
     // Verify outer quote fields AND inner signed quoteToken payload agree 100% on credits, modelId, refCount, and params!
@@ -985,6 +981,25 @@ export class AiboomMcpClient {
     }
 
     const args: Record<string, unknown> = { quoteToken, prompt };
+    if (input.maxCredits !== undefined) {
+      if (
+        typeof input.maxCredits !== 'number' ||
+        !Number.isFinite(input.maxCredits) ||
+        !Number.isInteger(input.maxCredits) ||
+        input.maxCredits < 0
+      ) {
+        throw new AiboomApiError('maxCredits must be a whole non-negative integer. No credits were spent.', {
+          code: 'bad_input',
+        });
+      }
+      if (payload.credits > input.maxCredits) {
+        throw new AiboomApiError(
+          `Quoted cost (${payload.credits} credits) exceeds maxCredits cap (${input.maxCredits}). No credits were spent.`,
+          { code: 'exceeds_max_credits' },
+        );
+      }
+      args.maxCredits = input.maxCredits;
+    }
     if (input.imageUrls && input.imageUrls.length > 0) {
       args.imageUrls = input.imageUrls.map((u) => validateHttpsUrl(u));
     }
@@ -1001,9 +1016,9 @@ export class AiboomMcpClient {
       }
       args.audioUrls = input.audioUrls.map((u) => validateHttpsUrl(u));
     }
-    const res = await this.callTool('start', args);
+    const res = await this.requestJson('POST', '/api/v1/generations', args);
     if (typeof res.jobId !== 'string' || !res.jobId.trim()) {
-      throw new AiboomApiError('MCP start response did not include jobId.', { code: 'bad_response' });
+      throw new AiboomApiError('Generation start response did not include jobId.', { code: 'bad_response' });
     }
     return res;
   }
@@ -1013,9 +1028,9 @@ export class AiboomMcpClient {
     if (!cleanId) {
       throw new AiboomApiError('jobId is required to check job status.', { code: 'missing_job_id' });
     }
-    const res = await this.callTool('status', { jobId: cleanId });
+    const res = await this.requestJson('GET', `/api/v1/generations/${encodeURIComponent(cleanId)}`);
     if (typeof res.status !== 'string' || !res.status.trim()) {
-      throw new AiboomApiError('MCP status response did not include status.', { code: 'bad_response' });
+      throw new AiboomApiError('Generation status response did not include status.', { code: 'bad_response' });
     }
     return res;
   }
@@ -1024,7 +1039,7 @@ export class AiboomMcpClient {
     if (err instanceof AiboomApiError) return err;
     const msg = err instanceof Error ? err.message : String(err);
     return new AiboomApiError(
-      `Network error calling aiboom MCP: ${sanitizeSecret(msg, this.token)}`,
+      `Network error calling aiboom API: ${sanitizeSecret(msg, this.token)}`,
       { code: 'network_error' },
     );
   }
@@ -1090,7 +1105,7 @@ export class AiboomMcpClient {
         if (
           err instanceof AiboomApiError &&
           err.statusCode !== undefined &&
-          err.statusCode >= 400 &&
+          err.statusCode >= 300 &&
           err.statusCode < 500
         ) {
           throw this.attachJobId(err, jobId);
@@ -1151,3 +1166,5 @@ export class AiboomMcpClient {
     }
   }
 }
+
+export { AiboomApiClient as AiboomMcpClient };

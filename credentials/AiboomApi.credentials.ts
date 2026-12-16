@@ -8,7 +8,7 @@ import type {
 /**
  * Intentionally omits generic `authenticate` so the n8n HTTP Request node cannot reuse
  * this credential to forward the user's Bearer token to arbitrary workflow-specified hosts.
- * Authentication is attached strictly inside AiboomMcpClient after trusted-host validation
+ * Authentication is attached strictly inside AiboomApiClient after trusted-host validation
  * and with redirects disabled.
  */
 export class AiboomApi implements ICredentialType {
@@ -25,7 +25,7 @@ export class AiboomApi implements ICredentialType {
 
   properties: INodeProperties[] = [
     {
-      displayName: 'Personal MCP Token',
+      displayName: 'Personal API Token',
       name: 'apiToken',
       type: 'string',
       typeOptions: { password: true },
@@ -33,24 +33,24 @@ export class AiboomApi implements ICredentialType {
       default: '',
       placeholder: 'mcp_...',
       description:
-        'Get your free personal MCP token at https://aiboom.ai (Account -> MCP tab -> create token with Read + Generate scope).',
+        'Get your free personal API token at https://aiboom.ai (Account -> API/MCP tab -> create token with Read + Generate scope).',
     },
     {
-      displayName: 'MCP Endpoint URL',
+      displayName: 'API Base URL',
       name: 'mcpUrl',
       type: 'options',
       options: [
         {
-          name: 'https://aiboom.ai/mcp (Production)',
-          value: 'https://aiboom.ai/mcp',
+          name: 'https://aiboom.ai (Production)',
+          value: 'https://aiboom.ai',
         },
         {
-          name: 'https://getaireels.com/mcp (Legacy Alias)',
-          value: 'https://getaireels.com/mcp',
+          name: 'https://getaireels.com (Legacy Alias)',
+          value: 'https://getaireels.com',
         },
       ],
-      default: 'https://aiboom.ai/mcp',
-      description: 'Official aiboom MCP JSON-RPC 2.0 endpoint (validated against trusted aiboom hosts).',
+      default: 'https://aiboom.ai',
+      description: 'Official aiboom REST API v1 host (validated against trusted aiboom hosts).',
     },
   ];
 
@@ -58,18 +58,12 @@ export class AiboomApi implements ICredentialType {
   test: ICredentialTestRequest = {
     request: {
       baseURL: 'https://aiboom.ai',
-      url: '/mcp',
-      method: 'POST',
+      url: '/api/v1/ping',
+      method: 'GET',
       disableFollowRedirect: true,
       headers: {
         Authorization: '=Bearer {{$credentials.apiToken}}',
-        'Content-Type': 'application/json',
         Accept: 'application/json',
-      },
-      body: {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'ping',
       },
     },
   };
