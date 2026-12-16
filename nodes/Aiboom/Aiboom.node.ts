@@ -5,11 +5,11 @@ import type {
   INodeType,
   INodeTypeDescription,
 } from 'n8n-workflow';
-import { NodeOperationError } from 'n8n-workflow';
+import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import {
+  AiboomApiClient,
   AiboomApiError,
-  AiboomMcpClient,
-  DEFAULT_MCP_URL,
+  DEFAULT_API_BASE_URL,
   KNOWN_MODEL_CONSTRAINTS,
   canonicalizeModelId,
   inspectQuoteToken,
@@ -49,17 +49,20 @@ export class Aiboom implements INodeType {
   description: INodeTypeDescription = {
     displayName: 'aiboom AI Studio',
     name: 'aiboom',
-    icon: 'file:aiboom.svg',
+    icon: {
+      light: 'file:aiboom.svg',
+      dark: 'file:aiboom.svg',
+    },
     group: ['transform'],
     version: 1,
     subtitle: '={{$parameter["operation"]}}',
     description:
-      'Generate AI video, 2K/4K photos, 4K upscales, and Suno V6 music across 58 MCP models via aiboom.ai.',
+      'Generate AI video, 2K/4K photos, 4K upscales, and Suno V6 music across 58 models via the aiboom.ai REST API.',
     defaults: {
       name: 'aiboom AI Studio',
     },
-    inputs: ['main'],
-    outputs: ['main'],
+    inputs: [NodeConnectionTypes.Main],
+    outputs: [NodeConnectionTypes.Main],
     usableAsTool: true,
     credentials: [
       {
@@ -77,7 +80,7 @@ export class Aiboom implements INodeType {
           {
             name: 'List Models (Catalog)',
             value: 'catalog',
-            description: 'Fetch all live MCP models, durations, formats, and credit prices',
+            description: 'Fetch all live models, durations, formats, and credit prices',
             action: 'List live aiboom models',
           },
           {
@@ -90,7 +93,7 @@ export class Aiboom implements INodeType {
             name: 'Generate Video / Photo / Music',
             value: 'generate',
             description: 'Start generation with an explicit credit cap or pre-approved quoteToken',
-            action: 'Generate video, photo, or music',
+            action: 'Generate video photo or music',
           },
           {
             name: 'Check Job Status',
@@ -107,11 +110,11 @@ export class Aiboom implements INodeType {
         type: 'options',
         displayOptions: { show: { operation: ['catalog'] } },
         options: [
-          { name: 'All MCP Models (58)', value: 'all' },
-          { name: 'Video (29)', value: 'video' },
-          { name: 'Photo (27)', value: 'image' },
+          { name: 'All Models (58)', value: 'all' },
           { name: 'Audio (Suno V6)', value: 'audio' },
+          { name: 'Photo (27)', value: 'image' },
           { name: 'Tools (4K Upscale)', value: 'tools' },
+          { name: 'Video (29)', value: 'video' },
         ],
         default: 'all',
       },
@@ -123,8 +126,8 @@ export class Aiboom implements INodeType {
         options: [
           { name: 'Video (Kling 4.5, Vivix W1.2, HappyWan, MAGI-2, Seedance 2.5)', value: 'video' },
           { name: 'Photo (Nano Banana 3, Seedream 5.5, FLUX 3.1, Ideogram V3)', value: 'image' },
-          { name: 'Music (Suno V6 — max 500 chars)', value: 'audio' },
-          { name: 'Tool (4K Photo Upscale — requires 1 image URL)', value: 'tool' },
+          { name: 'Music (Suno V6 — Max 500 Chars)', value: 'audio' },
+          { name: 'Tool (4K Photo Upscale — Requires 1 Image URL)', value: 'tool' },
         ],
         default: 'video',
       },
@@ -134,16 +137,16 @@ export class Aiboom implements INodeType {
         type: 'options',
         displayOptions: { show: { operation: ['generate'], mediaType: ['video'] } },
         options: [
-          { name: 'Kling 4.5 Preview (kling45)', value: 'kling45' },
-          { name: 'Vivix W1.2 (vivix_w12)', value: 'vivix_w12' },
-          { name: 'HappyWan (happywan)', value: 'happywan' },
-          { name: 'MAGI-2 (magi2)', value: 'magi2' },
-          { name: 'Seedance 2.5 (seedance25)', value: 'seedance25' },
-          { name: 'Kling 4.0 (kling4)', value: 'kling4' },
-          { name: 'Seedance 2.0 (seedance20)', value: 'seedance20' },
-          { name: 'Wan 3.0 (wan30)', value: 'wan30' },
-          { name: 'PixVerse V6 (pixverse6)', value: 'pixverse6' },
           { name: 'Custom Model ID...', value: '__custom__' },
+          { name: 'HappyWan', value: 'happywan' },
+          { name: 'Kling 4.0', value: 'kling4' },
+          { name: 'Kling 4.5 Preview', value: 'kling45' },
+          { name: 'MAGI-2', value: 'magi2' },
+          { name: 'PixVerse V6', value: 'pixverse6' },
+          { name: 'Seedance 2.0', value: 'seedance20' },
+          { name: 'Seedance 2.5', value: 'seedance25' },
+          { name: 'Vivix W1.2', value: 'vivix_w12' },
+          { name: 'Wan 3.0', value: 'wan30' },
         ],
         default: 'kling45',
       },
@@ -153,16 +156,16 @@ export class Aiboom implements INodeType {
         type: 'options',
         displayOptions: { show: { operation: ['generate'], mediaType: ['image'] } },
         options: [
-          { name: 'Nano Banana 3 (nano_banana_3)', value: 'nano_banana_3' },
-          { name: 'Nano Banana Pro (nano_banana_pro)', value: 'nano_banana_pro' },
-          { name: 'Seedream 5.5 (seedream_55)', value: 'seedream_55' },
-          { name: 'FLUX 3.1 (flux31)', value: 'flux31' },
-          { name: 'FLUX 3.1 Fast (flux31_fast)', value: 'flux31_fast' },
-          { name: 'FLUX 2 Pro (flux2_pro)', value: 'flux2_pro' },
-          { name: 'Ideogram V3 (ideogram_v3)', value: 'ideogram_v3' },
-          { name: 'GPT Image 1.5 (gpt_image_15)', value: 'gpt_image_15' },
-          { name: 'Google Imagen 4 Ultra (imagen4_ultra)', value: 'imagen4_ultra' },
           { name: 'Custom Model ID...', value: '__custom__' },
+          { name: 'FLUX 2 Pro', value: 'flux2_pro' },
+          { name: 'FLUX 3.1', value: 'flux31' },
+          { name: 'FLUX 3.1 Fast', value: 'flux31_fast' },
+          { name: 'Google Imagen 4 Ultra', value: 'imagen4_ultra' },
+          { name: 'GPT Image 1.5', value: 'gpt_image_15' },
+          { name: 'Ideogram V3', value: 'ideogram_v3' },
+          { name: 'Nano Banana 3', value: 'nano_banana_3' },
+          { name: 'Nano Banana Pro', value: 'nano_banana_pro' },
+          { name: 'Seedream 5.5', value: 'seedream_55' },
         ],
         default: 'nano_banana_3',
       },
@@ -173,7 +176,7 @@ export class Aiboom implements INodeType {
         required: true,
         displayOptions: { show: { operation: ['quote'] } },
         default: 'kling45',
-        description: 'Model ID from aiboom MCP catalog (e.g. kling45, vivix_w12, nano_banana_3, suno-v6, image_upscale).',
+        description: 'Model ID from aiboom catalog (e.g. kling45, vivix_w12, nano_banana_3, suno-v6, image_upscale)',
       },
       {
         displayName: 'Custom Model ID',
@@ -181,18 +184,17 @@ export class Aiboom implements INodeType {
         type: 'string',
         displayOptions: { show: { operation: ['generate'], mediaType: ['video', 'image'] } },
         default: '',
-        description: 'Optional override (required when "Custom Model ID..." is selected above).',
+        description: 'Optional override (required when "Custom Model ID..." is selected above)',
       },
       {
         displayName: 'Prompt',
         name: 'prompt',
         type: 'string',
         typeOptions: { rows: 4 },
-        required: false,
         displayOptions: { show: { operation: ['generate'] } },
         default: '',
         description:
-          'Prompt text: up to 500 chars for Suno V6, 4000 for Vivix W1.2, 5000 for Kling 4.5 / FLUX 3.1, 2500 for other models (optional for 4K Photo Upscale).',
+          'Prompt text: up to 500 chars for Suno V6, 4000 for Vivix W1.2, 5000 for Kling 4.5 / FLUX 3.1, 2500 for other models (optional for 4K Photo Upscale)',
       },
       {
         displayName: 'Max Credits Cap (Spend Guard)',
@@ -202,16 +204,17 @@ export class Aiboom implements INodeType {
         displayOptions: { show: { operation: ['generate'] } },
         default: 0,
         description:
-          'Hard safety spend cap per item (0 = fail-closed dry run; must be >= quoted credits even when providing an Approved Quote Token).',
+          'Hard safety spend cap per item (0 = fail-closed dry run; must be >= quoted credits even when providing an Approved Quote Token)',
       },
       {
         displayName: 'Approved Quote Token (Optional)',
         name: 'approvedQuoteToken',
         type: 'string',
+        typeOptions: { password: true },
         displayOptions: { show: { operation: ['generate'] } },
         default: '',
         description:
-          'Optional single-use quoteToken from the Quote Price operation for strict 2-step approval without re-quoting.',
+          'Optional single-use quoteToken from the Quote Price operation for strict 2-step approval without re-quoting',
       },
       {
         displayName: 'Duration (Seconds)',
@@ -220,7 +223,7 @@ export class Aiboom implements INodeType {
         typeOptions: { minValue: 0, maxValue: 45 },
         displayOptions: { show: { operation: ['quote'] } },
         default: 5,
-        description: 'Video duration in whole seconds (set 0 to omit for photo and Suno V6 models).',
+        description: 'Video duration in whole seconds (set 0 to omit for photo and Suno V6 models)',
       },
       {
         displayName: 'Duration (Seconds)',
@@ -229,7 +232,7 @@ export class Aiboom implements INodeType {
         typeOptions: { minValue: 1, maxValue: 45 },
         displayOptions: { show: { operation: ['generate'], mediaType: ['video'] } },
         default: 5,
-        description: 'Video duration in whole seconds (must match the selected model duration range).',
+        description: 'Video duration in whole seconds (must match the selected model duration range)',
       },
       {
         displayName: 'Aspect Ratio',
@@ -240,14 +243,14 @@ export class Aiboom implements INodeType {
           hide: { mediaType: ['audio', 'tool'] },
         },
         options: [
-          { name: 'Default (Model Auto)', value: 'default' },
-          { name: '16:9 (Landscape)', value: '16:9' },
-          { name: '9:16 (Vertical Reels / TikTok)', value: '9:16' },
           { name: '1:1 (Square)', value: '1:1' },
-          { name: '4:3', value: '4:3' },
-          { name: '3:4', value: '3:4' },
-          { name: '4:5 (Photo Only)', value: '4:5' },
+          { name: '16:9 (Landscape)', value: '16:9' },
           { name: '21:9 (Cinematic Video)', value: '21:9' },
+          { name: '3:4', value: '3:4' },
+          { name: '4:3', value: '4:3' },
+          { name: '4:5 (Photo Only)', value: '4:5' },
+          { name: '9:16 (Vertical Reels / TikTok)', value: '9:16' },
+          { name: 'Default (Model Auto)', value: 'default' },
         ],
         default: 'default',
       },
@@ -260,12 +263,12 @@ export class Aiboom implements INodeType {
           hide: { mediaType: ['image', 'audio', 'tool'] },
         },
         options: [
-          { name: 'Default (Model Standard)', value: 'default' },
+          { name: '1080p', value: '1080p' },
+          { name: '2k', value: '2k' },
           { name: '480p', value: '480p' },
           { name: '720p', value: '720p' },
           { name: '768p', value: '768p' },
-          { name: '1080p', value: '1080p' },
-          { name: '2k', value: '2k' },
+          { name: 'Default (Model Standard)', value: 'default' },
         ],
         default: 'default',
       },
@@ -276,7 +279,7 @@ export class Aiboom implements INodeType {
         typeOptions: { minValue: 0, maxValue: 10 },
         displayOptions: { show: { operation: ['quote'] } },
         default: 0,
-        description: 'Number of reference imageUrls planned for start (must match imageUrls.length).',
+        description: 'Number of reference imageUrls planned for start (must match imageUrls.length)',
       },
       {
         displayName: 'Reference Image URLs',
@@ -285,7 +288,7 @@ export class Aiboom implements INodeType {
         typeOptions: { rows: 2 },
         displayOptions: { show: { operation: ['generate'], mediaType: ['video', 'image', 'tool'] } },
         default: '',
-        description: 'Optional public https:// reference image URL(s), separated by commas or newlines (1–4 required for 4K Photo Upscale).',
+        description: 'Optional public https:// reference image URL(s), separated by commas or newlines (1–4 required for 4K Photo Upscale)',
       },
       {
         displayName: 'Audio Reference URL (Seedance 2.5 Only)',
@@ -293,7 +296,7 @@ export class Aiboom implements INodeType {
         type: 'string',
         displayOptions: { show: { operation: ['generate'], mediaType: ['video'] } },
         default: '',
-        description: 'Optional public https:// audio URL (supported exclusively by seedance25 and seedance25_flash).',
+        description: 'Optional public https:// audio URL (supported exclusively by seedance25 and seedance25_flash)',
       },
       {
         displayName: 'Job ID',
@@ -302,7 +305,7 @@ export class Aiboom implements INodeType {
         required: true,
         displayOptions: { show: { operation: ['status'] } },
         default: '',
-        description: 'Job ID returned by the Generate operation.',
+        description: 'Job ID returned by the Generate operation',
       },
       {
         displayName: 'Wait for Completion',
@@ -310,7 +313,7 @@ export class Aiboom implements INodeType {
         type: 'boolean',
         displayOptions: { show: { operation: ['generate', 'status'] } },
         default: true,
-        description: 'Whether to poll MCP status automatically until the asset is ready or fails',
+        description: 'Whether to poll job status automatically until the asset is ready or fails',
       },
       {
         displayName: 'Poll Interval (Seconds)',
@@ -336,13 +339,13 @@ export class Aiboom implements INodeType {
     const returnData: INodeExecutionData[] = [];
     const creds = await this.getCredentials('aiboomApi');
     const apiToken = String(creds.apiToken ?? '');
-    const mcpUrl = String(creds.mcpUrl ?? DEFAULT_MCP_URL).trim() || DEFAULT_MCP_URL;
+    const apiBaseUrl = String(creds.mcpUrl ?? DEFAULT_API_BASE_URL).trim() || DEFAULT_API_BASE_URL;
     const cancelSignal =
       typeof this.getExecutionCancelSignal === 'function' ? this.getExecutionCancelSignal() : undefined;
 
-    const client = new AiboomMcpClient({
+    const client = new AiboomApiClient({
       apiToken,
-      mcpUrl,
+      apiBaseUrl,
       httpExecutor: createN8nHttpExecutor(this),
     });
 
@@ -356,7 +359,7 @@ export class Aiboom implements INodeType {
 
         if (operation === 'catalog') {
           const category = this.getNodeParameter('catalogCategory', i, 'all') as string;
-          const res = await client.catalog();
+          const res = await client.catalog(category);
           const modelsObj = (res.models && typeof res.models === 'object'
             ? res.models
             : {}) as Record<string, unknown>;
@@ -418,7 +421,15 @@ export class Aiboom implements INodeType {
         if (operation === 'generate') {
           const mediaType = this.getNodeParameter('mediaType', i) as string;
           const prompt = this.getNodeParameter('prompt', i, '') as string;
-          const maxCredits = Number(this.getNodeParameter('maxCredits', i, 0) as number) || 0;
+          const maxCreditsRaw = this.getNodeParameter('maxCredits', i, 0);
+          const maxCredits = Number(maxCreditsRaw);
+          if (!Number.isFinite(maxCredits) || !Number.isInteger(maxCredits) || maxCredits < 0) {
+            throw new NodeOperationError(
+              this.getNode(),
+              'Max Credits Cap (maxCredits) must be a whole non-negative integer. No credits were spent.',
+              { itemIndex: i, type: 'bad_input' },
+            );
+          }
           const approvedQuoteToken = (
             this.getNodeParameter('approvedQuoteToken', i, '') as string
           ).trim();
@@ -491,36 +502,45 @@ export class Aiboom implements INodeType {
             const tokPayload = inspectQuoteToken(quoteToken);
             const signedCredits = tokPayload.credits;
             if (typeof signedCredits !== 'number' || !Number.isInteger(signedCredits) || signedCredits < 0) {
-              throw new AiboomApiError('Approved quoteToken is missing valid integer credits. No credits were spent.', {
-                code: 'bad_quote_token',
-              });
+              throw new NodeOperationError(
+                this.getNode(),
+                'Approved quoteToken is missing valid integer credits. No credits were spent.',
+                { itemIndex: i, type: 'bad_quote_token' },
+              );
             }
             if (typeof tokPayload.exp !== 'number' || !Number.isInteger(tokPayload.exp) || tokPayload.exp <= 0) {
-              throw new AiboomApiError('Approved quoteToken is missing a valid integer exp timestamp. No credits were spent.', {
-                code: 'bad_quote_token',
-              });
+              throw new NodeOperationError(
+                this.getNode(),
+                'Approved quoteToken is missing a valid integer exp timestamp. No credits were spent.',
+                { itemIndex: i, type: 'bad_quote_token' },
+              );
             }
             if (Date.now() >= tokPayload.exp) {
-              throw new AiboomApiError('Approved quoteToken has expired. Re-run Quote Price for a fresh token.', {
-                code: 'quote_expired',
-              });
+              throw new NodeOperationError(
+                this.getNode(),
+                'Approved quoteToken has expired. Re-run Quote Price for a fresh token.',
+                { itemIndex: i, type: 'quote_expired' },
+              );
             }
             if (typeof tokPayload.modelId !== 'string' || !tokPayload.modelId.trim() || canonicalizeModelId(tokPayload.modelId) !== canonicalModelId) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Approved quoteToken modelId ('${String(tokPayload.modelId ?? '')}') does not match node model ('${canonicalModelId}'). No credits were spent.`,
-                { code: 'quote_mismatch' },
+                { itemIndex: i, type: 'quote_mismatch' },
               );
             }
             if (typeof tokPayload.refCount !== 'number' || !Number.isInteger(tokPayload.refCount) || tokPayload.refCount !== imageUrls.length) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Approved quoteToken refCount (${String(tokPayload.refCount)}) does not match reference image count (${imageUrls.length}). No credits were spent.`,
-                { code: 'quote_mismatch' },
+                { itemIndex: i, type: 'quote_mismatch' },
               );
             }
             if (seconds !== undefined && seconds > 0 && tokPayload.seconds !== seconds) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Approved quoteToken duration (${String(tokPayload.seconds)}s) does not match node duration (${seconds}s). No credits were spent.`,
-                { code: 'quote_mismatch' },
+                { itemIndex: i, type: 'quote_mismatch' },
               );
             }
             const modelRule = KNOWN_MODEL_CONSTRAINTS[canonicalModelId];
@@ -531,9 +551,10 @@ export class Aiboom implements INodeType {
                   ? modelRule.aspects[0]
                   : '';
             if (effectiveAspect && String(tokPayload.aspect ?? '').trim() !== effectiveAspect) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Approved quoteToken aspect ('${String(tokPayload.aspect ?? '')}') does not match node aspect ('${effectiveAspect}'). No credits were spent.`,
-                { code: 'quote_mismatch' },
+                { itemIndex: i, type: 'quote_mismatch' },
               );
             }
             const effectiveRes =
@@ -546,22 +567,25 @@ export class Aiboom implements INodeType {
               effectiveRes &&
               String(tokPayload.resolution ?? '').trim().toLowerCase() !== effectiveRes.toLowerCase()
             ) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Approved quoteToken resolution ('${String(tokPayload.resolution ?? '')}') does not match node resolution ('${effectiveRes}'). No credits were spent.`,
-                { code: 'quote_mismatch' },
+                { itemIndex: i, type: 'quote_mismatch' },
               );
             }
             if (maxCredits <= 0) {
               const minAuth = Math.max(1, signedCredits);
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Spend cap maxCredits is 0 (dry-run). Set maxCredits >= ${minAuth} to authorize this approvedQuoteToken. No credits were spent.`,
-                { code: 'confirmation_required' },
+                { itemIndex: i, type: 'confirmation_required' },
               );
             }
             if (signedCredits > maxCredits) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Approved quoteToken cost (${signedCredits} credits) exceeds maxCredits cap (${maxCredits}). No credits were spent.`,
-                { code: 'exceeds_max_credits' },
+                { itemIndex: i, type: 'exceeds_max_credits' },
               );
             }
           } else {
@@ -581,22 +605,25 @@ export class Aiboom implements INodeType {
               signedCredits < 0 ||
               signedCredits !== outerCredits
             ) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 'Server quote credits did not match signed quoteToken credits. No credits were spent.',
-                { code: 'quote_mismatch' },
+                { itemIndex: i, type: 'quote_mismatch' },
               );
             }
             if (maxCredits <= 0) {
               const minAuth = Math.max(1, signedCredits);
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Confirmation required: this run costs ${signedCredits} credits. Set maxCredits >= ${minAuth} to authorize spend (with or without approvedQuoteToken). No credits were spent.`,
-                { code: 'confirmation_required' },
+                { itemIndex: i, type: 'confirmation_required' },
               );
             }
             if (signedCredits > maxCredits) {
-              throw new AiboomApiError(
+              throw new NodeOperationError(
+                this.getNode(),
                 `Quoted cost (${signedCredits} credits) exceeds maxCredits cap (${maxCredits}). No credits were spent.`,
-                { code: 'exceeds_max_credits' },
+                { itemIndex: i, type: 'exceeds_max_credits' },
               );
             }
             quoteToken = String(quoteRes.quoteToken ?? '');
@@ -612,6 +639,7 @@ export class Aiboom implements INodeType {
             imageUrls: imageUrls.length ? imageUrls : undefined,
             audioUrls: audioUrls.length ? audioUrls : undefined,
             expectedModelId: canonicalModelId,
+            maxCredits,
           });
           const jobId = String(startRes.jobId ?? '');
 
@@ -677,7 +705,9 @@ export class Aiboom implements INodeType {
           const structured: IDataObject = {
             error: error instanceof Error ? error.message : String(error),
           };
-          if (error instanceof AiboomApiError) {
+          if (error instanceof NodeOperationError && error.type) {
+            structured.code = error.type;
+          } else if (error instanceof AiboomApiError) {
             if (error.code) structured.code = error.code;
             if (error.statusCode !== undefined) structured.statusCode = error.statusCode;
             if (error.jobId) structured.jobId = error.jobId;
@@ -691,11 +721,46 @@ export class Aiboom implements INodeType {
           });
           continue;
         }
-        if (error instanceof NodeOperationError) throw error;
+        const detailParts: string[] = [];
+        if (error instanceof AiboomApiError) {
+          if (error.jobId) detailParts.push(`jobId=${error.jobId}`);
+          if (error.refunded !== undefined) detailParts.push(`refunded=${String(error.refunded)}`);
+          if (error.refundPending !== undefined) detailParts.push(`refundPending=${String(error.refundPending)}`);
+          if (error.retryAfterSec !== undefined) detailParts.push(`retryAfterSec=${error.retryAfterSec}`);
+        }
+        const description = detailParts.length ? detailParts.join(', ') : undefined;
+
+        if (error instanceof AiboomApiError && error.statusCode !== undefined) {
+          throw new NodeApiError(
+            this.getNode(),
+            {
+              message: error.message,
+              ...(error.code ? { code: error.code } : {}),
+              ...(error.jobId ? { jobId: error.jobId } : {}),
+              ...(error.refunded !== undefined ? { refunded: error.refunded } : {}),
+              ...(error.refundPending !== undefined ? { refundPending: error.refundPending } : {}),
+              ...(error.retryAfterSec !== undefined ? { retryAfterSec: error.retryAfterSec } : {}),
+            },
+            {
+              itemIndex: i,
+              message: error.message,
+              description,
+              httpCode: String(error.statusCode),
+            },
+          );
+        }
         throw new NodeOperationError(
           this.getNode(),
           error instanceof Error ? error.message : String(error),
-          { itemIndex: i },
+          {
+            itemIndex: i,
+            description,
+            ...(error instanceof NodeOperationError && error.type
+              ? { type: error.type }
+              : error instanceof AiboomApiError && error.code
+                ? { type: error.code }
+                : {}),
+          },
         );
       }
     }
