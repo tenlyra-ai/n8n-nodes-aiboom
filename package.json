@@ -1,7 +1,7 @@
 {
   "name": "n8n-nodes-aiboom",
   "version": "1.0.0",
-  "description": "Official free n8n community node for aiboom AI Studio — generate AI video, 2K/4K images, 4K upscales, and Suno V6 music across 58 live MCP models via https://aiboom.ai/mcp.",
+  "description": "Official free n8n community node for aiboom AI Studio — generate AI video, 2K/4K images, 4K upscales, and Suno V6 music across 59 live MCP models via https://aiboom.ai/mcp.",
   "keywords": [
     "n8n-community-node-package",
     "aiboom",
