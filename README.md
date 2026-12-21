@@ -26,6 +26,23 @@ Free, zero-commission n8n community node connected directly to the live **aiboom
 npm install n8n-nodes-aiboom
 ```
 
+## 10 Ready-to-Import n8n Workflows (Free MIT Blueprints)
+
+Import production-ready templates with upfront credit quotes, clamped `maxCredits` spend caps, and auto-refund checks from **[tenlyra-ai/aiboom-automation-blueprints](https://github.com/tenlyra-ai/aiboom-automation-blueprints)**:
+
+| # | Workflow | Direct JSON Template |
+|---|---|---|
+| 01 | **YouTube Shorts Auto Factory** (video + Suno V6 soundtrack) | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/01-youtube-shorts-auto-factory.json) |
+| 02 | **Shopify Product Photo → 9:16 Video Ad** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/02-shopify-product-photo-to-video-ad.json) |
+| 03 | **Blog Post → 2K OpenGraph Cover** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/03-blog-post-to-2k-og-cover.json) |
+| 04 | **Telegram Bot AI Video Studio** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/04-telegram-bot-ai-video-studio.json) |
+| 05 | **Slack Creative Team Bot** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/05-slack-creative-team-bot.json) |
+| 06 | **RSS News → Daily Explainer Reel** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/06-rss-news-to-daily-explainer.json) |
+| 07 | **Real Estate Photo → 5s Cinematic Tour** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/07-real-estate-photo-to-cinematic-tour.json) |
+| 08 | **Podcast Episode → Suno V6 Intro & 2K Cover** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/08-podcast-episode-to-suno-intro-and-cover.json) |
+| 09 | **Google Sheets Bulk Ad Generator** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/09-google-sheets-bulk-ad-generator.json) |
+| 10 | **Webhook Media Pipeline + Auto-Refund Check** | [Import JSON](https://github.com/tenlyra-ai/aiboom-automation-blueprints/blob/main/n8n/10-webhook-media-pipeline-with-refund-check.json) |
+
 ## Supported Operations
 
 | Operation | REST API v1 Endpoint(s) | Description |
