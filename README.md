@@ -1,11 +1,17 @@
 # n8n-nodes-aiboom — Official aiboom AI Studio Community Node
 
-Free, zero-commission n8n community node connected directly to the live **aiboom AI Studio** REST API v1 (`https://aiboom.ai/api/v1`) — automate **58 live AI video, 2K/4K photo, 4K upscale, and Suno V6 music models** inside any n8n workflow or AI Agent.
+> **[Start Free at aiboom.ai (45 Free Credits — No Card Required) →](https://aiboom.ai/?utm_source=npm&utm_medium=readme&utm_campaign=n8n_nodes_aiboom)**
+>
+> Run **Seedance 2.6** (15s cinema with native audio), **Kling 4.5**, **HappyWan**, **Nano Banana 3**, **Ideogram 4.6**, **4K Upscale**, and **Suno V6** inside any n8n workflow or AI Agent — at **Wholesale Club (`$9/mo`, 250 credits included, 60–80% cheaper than retail, 100% auto-refund on failed jobs)**.
+>
+> **[Get Your Free API Key in 30 Seconds →](https://aiboom.ai/#s-mcp?utm_source=npm&utm_medium=readme&utm_campaign=n8n_nodes_aiboom)** · **[Live Model Prices →](https://aiboom.ai/prices/?utm_source=npm&utm_medium=readme&utm_campaign=n8n_nodes_aiboom)**
+
+Free, zero-commission n8n community node connected directly to the live **aiboom AI Studio** REST API v1 (`https://aiboom.ai/api/v1`) — automate AI video, 2K/4K photo, 4K upscale, and Suno V6 music models inside any n8n workflow or AI Agent.
 
 ## 3-Step Setup
 
-1. **Create a free account at [https://aiboom.ai](https://aiboom.ai)** (free credits included after sign-in).
-2. **Generate your personal API token:** Go to **Account → MCP / API** at [https://aiboom.ai](https://aiboom.ai), issue a token with **Read + Generate** scope, and copy it.
+1. **Create a free account at [aiboom.ai](https://aiboom.ai/?utm_source=npm&utm_medium=readme&utm_campaign=n8n_nodes_aiboom)** — sign in with Google, ChatGPT, Telegram, or Email and get **45 free credits** immediately (no card required).
+2. **Generate your personal API token:** Go to **Account → MCP / API** at [aiboom.ai/#s-mcp](https://aiboom.ai/#s-mcp?utm_source=npm&utm_medium=readme&utm_campaign=n8n_nodes_aiboom), issue a token with **Read + Generate** scope, and copy it.
 3. **Add credentials in n8n:** Create a new **Aiboom AI Studio API** credential, paste your token, keep `https://aiboom.ai`, and click **Test** (verifies via zero-cost `GET https://aiboom.ai/api/v1/ping`).
 
 ## Installation

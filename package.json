@@ -1,7 +1,7 @@
 {
   "name": "n8n-nodes-aiboom",
-  "version": "1.0.2",
-  "description": "Official free n8n community node for aiboom AI Studio — generate AI video, 2K/4K images, 4K upscales, and Suno V6 music across 58 live models via the https://aiboom.ai REST API.",
+  "version": "1.0.3",
+  "description": "Official free n8n community node for aiboom AI Studio — automate Seedance 2.6, Kling 4.5, Nano Banana 3, Ideogram 4.6, 4K upscales & Suno V6 music via https://aiboom.ai (45 free credits, $9/mo Wholesale Club).",
   "keywords": [
     "n8n-community-node-package",
     "aiboom",
